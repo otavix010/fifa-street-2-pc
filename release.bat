@@ -34,6 +34,8 @@ copy /y third_party\xess\LICENSE.txt "%P%\licencas\Intel-XeSS.txt" >nul
 copy /y third_party\ffx\readme.md "%P%\licencas\AMD-FidelityFX.md" >nul
 copy /y sdk\LICENSE "%P%\licencas\XboxXBERecomp.txt" >nul || exit /b 1
 copy /y docs\REFERENCIAS.md "%P%\" >nul || exit /b 1
+rem on Linux/SteamOS the launcher runs "bash jogar.sh", which opens the same exe through Proton
+copy /y scripts\linux\jogar.sh "%P%\" >nul || exit /b 1
 echo Coloque aqui a sua copia do jogo: a imagem .iso do disco ou os arquivos extraidos.> "%P%\assets\LEIA-ME.txt"
 rem Windows' own tar (libarchive) writes zip
 "%SystemRoot%\System32\tar.exe" -a -c -f "%GAME_EXE%.zip" -C "%P%" * || exit /b 1

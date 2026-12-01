@@ -70,7 +70,8 @@ Outras versões provavelmente não funcionam; o port avisa quando o `default.xbe
 
 ## Requisitos
 
-- Windows 10 ou 11, 64 bits.
+- Windows 10 ou 11, 64 bits. No Linux e no SteamOS o mesmo pacote abre pelo Proton da Steam (Proton Experimental
+  ou GE-Proton): em vez do exe, rode `bash jogar.sh`.
 - Placa de vídeo com Direct3D 12. DLSS precisa de uma NVIDIA RTX; FSR e XeSS funcionam nas outras.
 - Processador com SSE4.2 (praticamente qualquer um dos últimos 12 anos).
 
@@ -172,10 +173,12 @@ Cada mod é uma pasta em `mods/`, com os arquivos no mesmo caminho do disco, por
 L/Backspace/right click B, J or F X, I or R Y, Space left trigger, left Shift right trigger, arrows D-pad, Q/E
 white/black, Esc Start, Tab Back; keys can be changed in the `[keys]` table of `settings.toml`, see the table above). No game
 data is included: the first start translates the `default.xbe` of your own copy on your PC. Easiest install: the
-[Otavix Launcher](https://github.com/otavix010/otavix-launcher).
+[Otavix Launcher](https://github.com/otavix010/otavix-launcher). On Linux and SteamOS the same package runs through
+Steam's Proton: run `bash jogar.sh` instead of the exe.
 
 **Español.** Port nativo para Windows del FIFA Street 2 de la Xbox original. Se puede jugar con **teclado y ratón**:
 W A S D mueven, el ratón es el stick derecho (los regates), K/Enter/clic izquierdo es A (pase raso), L/Retroceso/clic
 derecho es B (tiro), J o F es X (pase alto), I o R es Y, Espacio es el gatillo izquierdo, Mayús izquierda el gatillo
 derecho (turbo), las flechas son la cruceta, Q/E blanco/negro, Esc es Start y Tab es Back. Las teclas se cambian en la
-tabla `[keys]` de `settings.toml` (ver la tabla de arriba). El juego no está incluido: necesitas tu propia copia.
+tabla `[keys]` de `settings.toml` (ver la tabla de arriba). El juego no está incluido: necesitas tu propia copia. En Linux y SteamOS el mismo paquete funciona con el Proton de
+Steam: ejecuta `bash jogar.sh` en lugar del exe.
