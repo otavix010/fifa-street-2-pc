@@ -12,7 +12,7 @@ rem the configure step writes where the SDK is
 if not exist "%OUT%\sdk_dir.txt" cmake --preset release >nul || exit /b 1
 if not exist "%OUT%\sdk_dir.txt" echo %OUT%\sdk_dir.txt was not written, update the SDK. && exit /b 1
 set /p SDK=<out\build\release\sdk_dir.txt
-del /q "%GAME_EXE%.zip" 2>nul
+del /q "%GAME_EXE%.zip" "%GAME_EXE%-linux-x64.zip" 2>nul
 rem only the runtime DLLs the executables import; xbe_recomp.exe needs its own copy, Windows only looks beside the
 rem exe it starts
 del /q "%OUT%\compiler\*.dll" 2>nul
@@ -39,4 +39,6 @@ copy /y scripts\linux\jogar.sh "%P%\" >nul || exit /b 1
 echo Coloque aqui a sua copia do jogo: a imagem .iso do disco ou os arquivos extraidos.> "%P%\assets\LEIA-ME.txt"
 rem Windows' own tar (libarchive) writes zip
 "%SystemRoot%\System32\tar.exe" -a -c -f "%GAME_EXE%.zip" -C "%P%" * || exit /b 1
-echo pronto: %GAME_EXE%.zip
+rem the same zip under a second name: the launcher on Linux only takes a release asset with "linux" in its name
+copy /y "%GAME_EXE%.zip" "%GAME_EXE%-linux-x64.zip" >nul || exit /b 1
+echo pronto: %GAME_EXE%.zip e %GAME_EXE%-linux-x64.zip (o mesmo arquivo)
