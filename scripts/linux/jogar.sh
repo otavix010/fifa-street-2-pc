@@ -10,22 +10,52 @@ mkdir -p "$R/logs"
 LOG=$R/logs/proton.log
 erro() { echo "[jogar] ERRO: $*" | tee -a "$LOG" >&2; exit 1; }
 
-# o wine de um Proton (o mais novo instalado); o script "proton" fica três pastas acima do wine
+# o wine de um Proton; o script "proton" fica três pastas acima do wine. Reports 1586/1587 (06/12, gerador do GoW
+# Ascension): o laço antigo, "for w in $(ls -dt ...)", partia nos espaços os Protons da Steam ("Proton - Experimental",
+# "Proton 11.0", "Proton Hotfix"), que nunca eram achados, e um GE-Proton 6.21 velho acabava escolhido. Agora, só com
+# wine 7 ou mais novo (pelo "wine --version"): o de compatibilitytools.d (GE-Proton e afins) mais recente, como antes;
+# senão o Proton da Steam de wine mais novo (no empate, o build mais novo). O OTX_WINE vale como está.
+WINE_MIN=7
+wine_major() { "$1" --version 2>/dev/null | sed -n 's/^wine-\([0-9][0-9]*\).*/\1/p' | head -1; }
+candidatos_wine() {   # "grupo caminho" por linha
+    local w
+    for w in "$HOME"/.local/share/Steam/compatibilitytools.d/*/files/bin/wine \
+             "$HOME"/.steam/steam/compatibilitytools.d/*/files/bin/wine \
+             "$HOME"/.var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d/*/files/bin/wine \
+             /usr/share/steam/compatibilitytools.d/*/files/bin/wine; do
+        [ -x "$w" ] && printf '1 %s\n' "$w"
+    done
+    for w in "$HOME"/.local/share/Steam/steamapps/common/Proton*/files/bin/wine \
+             "$HOME"/.steam/steam/steamapps/common/Proton*/files/bin/wine \
+             "$HOME"/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Proton*/files/bin/wine; do
+        [ -x "$w" ] && printf '2 %s\n' "$w"
+    done
+}
 achar_wine() {
     [ -n "${OTX_WINE:-}" ] && [ -x "$OTX_WINE" ] && { echo "$OTX_WINE"; return; }
-    local w
-    for w in $(ls -dt "$HOME"/.local/share/Steam/compatibilitytools.d/*/files/bin/wine \
-                      "$HOME"/.steam/steam/compatibilitytools.d/*/files/bin/wine \
-                      "$HOME"/.local/share/Steam/steamapps/common/Proton*/files/bin/wine \
-                      "$HOME"/.steam/steam/steamapps/common/Proton*/files/bin/wine \
-                      "$HOME"/.var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d/*/files/bin/wine \
-                      "$HOME"/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Proton*/files/bin/wine \
-                      /usr/share/steam/compatibilitytools.d/*/files/bin/wine 2>/dev/null); do
-        [ -x "$w" ] && { echo "$w"; return; }
-    done
+    local g w m t melhor='' mg=9 mm=-1 mt=0 qualquer=''
+    while read -r g w; do
+        [ -n "$w" ] || continue
+        qualquer=${qualquer:-$w}
+        m=$(wine_major "$w"); m=${m:-0}
+        [ "$m" -ge "$WINE_MIN" ] || continue
+        # o build: o 1º campo do arquivo version do Proton (data do build); sem ele, a data do arquivo
+        t=$(cut -d' ' -f1 "$(dirname "$(dirname "$(dirname "$w")")")/version" 2>/dev/null)
+        case "$t" in ''|*[!0-9]*) t=$(stat -c %Y "$w" 2>/dev/null || echo 0) ;; esac
+        [ "$g" = 1 ] && { m=0; t=$(stat -c %Y "$w" 2>/dev/null || echo 0); }   # grupo 1: o mais recente, como antes
+        if [ "$g" -lt "$mg" ] || { [ "$g" -eq "$mg" ] && { [ "$m" -gt "$mm" ] || { [ "$m" -eq "$mm" ] && [ "$t" -gt "$mt" ]; }; }; }; then
+            melhor=$w; mg=$g; mm=$m; mt=$t
+        fi
+    done < <(candidatos_wine)
+    echo "${melhor:-$qualquer}"
 }
 W=$(achar_wine)
 [ -n "$W" ] || erro 'nenhum Proton achado. Na Steam, instale o "Proton Experimental" (ou o GE-Proton), abra a Steam uma vez e tente de novo. (Quem já tem um wine com o vkd3d-proton pode apontar OTX_WINE para ele.)'
+# só um Proton antigo (não havia outro): diz o que foi achado e o que instalar
+if [ "$W" != "${OTX_WINE:-}" ]; then
+    m=$(wine_major "$W")
+    [ "${m:-0}" -ge "$WINE_MIN" ] || erro "só achei Proton antigo demais ($("$W" --version 2>/dev/null || echo '?') em $W; precisa do wine $WINE_MIN ou mais novo). Na Steam, instale o \"Proton Experimental\" (Biblioteca > Ferramentas) ou um GE-Proton recente e abra o jogo de novo; ou defina OTX_WINE com o caminho de um wine novo."
+fi
 [ -f "$R/FIFAStreet2.exe" ] || erro "falta o FIFAStreet2.exe em $R (extraia o pacote inteiro de novo)"
 P=$(dirname "$(dirname "$(dirname "$W")")")/proton
 
