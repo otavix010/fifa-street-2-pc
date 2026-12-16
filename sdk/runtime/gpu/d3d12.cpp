@@ -430,9 +430,71 @@ const char* BreadcrumbName(D3D12_AUTO_BREADCRUMB_OP op) {
     return unsigned(op) < std::size(names) ? names[op] : "other";
 }
 
-// a Present that found the device gone: the reason and what DRED kept go to the log, then the crash path (a dump,
-// and the launcher's error report)
+// the player told why the game closes, in the system's language, before the crash path: the launcher only said it
+// closed with code 0xC0000409, which is abort's (reports 1645/1649-1652, an integrated GPU hung in a gamebreaker).
+// The box goes onto the game's monitor (it would open on the main one) and over the borderless window
+HHOOK g_box_hook = nullptr;
+LRESULT CALLBACK BoxToGameMonitor(int code, WPARAM wp, LPARAM lp) {
+    if (code == HCBT_ACTIVATE) {
+        HWND box = reinterpret_cast<HWND>(wp);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        RECT r{};
+        if (GetMonitorInfoW(MonitorFromWindow(static_cast<HWND>(app::Window()), MONITOR_DEFAULTTOPRIMARY), &mi) &&
+            GetWindowRect(box, &r)) {
+            const RECT& m = mi.rcWork;
+            int w = r.right - r.left, h = r.bottom - r.top;
+            SetWindowPos(box, HWND_TOPMOST, m.left + (m.right - m.left - w) / 2, m.top + (m.bottom - m.top - h) / 2, 0, 0,
+                         SWP_NOSIZE);
+        }
+        UnhookWindowsHookEx(g_box_hook);
+        g_box_hook = nullptr;
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+void TellGpuLost() {
+    const wchar_t* text;
+    switch (PRIMARYLANGID(GetUserDefaultUILanguage())) {
+    case LANG_PORTUGUESE:
+        text = L"A placa de v\u00eddeo parou de responder e o Windows a reiniciou, ent\u00e3o o jogo precisa fechar.\n\n"
+               L"Isso costuma acontecer quando a placa n\u00e3o d\u00e1 conta da imagem pedida. No Otavix Launcher, em "
+               L"Op\u00e7\u00f5es, escolha o modo Leve, a resolu\u00e7\u00e3o da \u00e1rea de trabalho e um filtro "
+               L"anisotr\u00f3pico menor. Atualizar o driver da placa de v\u00eddeo tamb\u00e9m ajuda.";
+        break;
+    case LANG_SPANISH:
+        text = L"La tarjeta gr\u00e1fica dej\u00f3 de responder y Windows la reinici\u00f3, as\u00ed que el juego tiene "
+               L"que cerrarse.\n\nSuele pasar cuando la tarjeta no alcanza para la imagen pedida. En Otavix Launcher, en "
+               L"Opciones, elige el modo Ligero, la resoluci\u00f3n del escritorio y un filtro anisotr\u00f3pico menor. "
+               L"Actualizar el controlador de la tarjeta gr\u00e1fica tambi\u00e9n ayuda.";
+        break;
+    default:
+        text = L"The graphics card stopped responding and Windows reset it, so the game has to close.\n\n"
+               L"This usually happens when the card cannot keep up with the picture asked of it. In the Otavix Launcher, "
+               L"under Options, pick the Light preset, the desktop's resolution and a lower anisotropic filter. Updating "
+               L"the graphics driver also helps.";
+        break;
+    }
+    if (HWND w = static_cast<HWND>(app::Window())) ShowWindowAsync(w, SW_MINIMIZE);
+    g_box_hook = SetWindowsHookExW(WH_CBT, BoxToGameMonitor, nullptr, GetCurrentThreadId());
+    MessageBoxW(nullptr, text, app::kGame.short_title, MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+    if (g_box_hook) UnhookWindowsHookEx(g_box_hook);
+    g_box_hook = nullptr;
+}
+
+// a Present that found the device gone: the reason and what DRED kept go to the log, the player is told, then the
+// crash path (a dump, and the launcher's error report)
 void CheckPresent(ID3D12Device* dev, HRESULT hr) {
+    // development: FS2_TEST_GPU_LOST=<seconds> removes the device that long after the first frame, to see the path below
+    static const double lost_at = std::getenv("FS2_TEST_GPU_LOST") ? std::atof(std::getenv("FS2_TEST_GPU_LOST")) : -1;
+    if (lost_at >= 0) {
+        static const auto first = std::chrono::steady_clock::now();
+        if (std::chrono::duration<double>(std::chrono::steady_clock::now() - first).count() >= lost_at) {
+            ComPtr<ID3D12Device5> d5;
+            if (SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&d5)))) d5->RemoveDevice();
+            hr = DXGI_ERROR_DEVICE_REMOVED;
+        }
+    }
     if (hr != DXGI_ERROR_DEVICE_REMOVED && hr != DXGI_ERROR_DEVICE_RESET && hr != DXGI_ERROR_DEVICE_HUNG) {
         if (FAILED(hr)) LOG_FIRST(8, "d3d12: Present failed: %08lX", (unsigned long)hr);
         return;
@@ -462,6 +524,7 @@ void CheckPresent(ID3D12Device* dev, HRESULT hr) {
         }
     }
     logx::Flush();
+    TellGpuLost();
     std::abort();
 }
 

@@ -144,8 +144,29 @@ Mode Desktop() {
 
 Mode Output() {
     const Settings& s = Get();
-    if (s.width && s.height) return {s.width, s.height};
-    return Desktop();
+    if (!s.width || !s.height) return Desktop();
+    if (s.display_mode != DisplayMode::Borderless) return {s.width, s.height};
+    // borderless: the window covers the desktop as it is, so a size above the desktop's was drawn and then shrunk to
+    // the screen, the extra pixels thrown away (the 1080p preset on a 1366x768 laptop, reports 1645/1649-1652: its
+    // integrated GPU hung). Brought down to fit the desktop, the same shape; asked per frame, so the desktop is only
+    // looked up again when the size asked or the window's monitor changes
+    static std::atomic<uint64_t> key{~0ull};
+    static std::atomic<uint64_t> fit{0};
+    HMONITOR mon = MonitorFromWindow(static_cast<HWND>(Window()), MONITOR_DEFAULTTOPRIMARY);
+    uint64_t k = (uint64_t(s.width) << 48) ^ (uint64_t(s.height) << 32) ^ uint64_t(uintptr_t(mon));
+    if (key.load() != k) {
+        Mode d = Desktop(), out{s.width, s.height};
+        if (d.width && d.height && (s.width > d.width || s.height > d.height)) {
+            double f = std::min(double(d.width) / s.width, double(d.height) / s.height);
+            out = {std::max(1u, uint32_t(s.width * f + 0.5)), std::max(1u, uint32_t(s.height * f + 0.5))};
+            LOGR("display: %ux%u does not fit the %ux%u desktop in borderless mode: drawn at %ux%u", s.width, s.height,
+                 d.width, d.height, out.width, out.height);
+        }
+        fit = uint64_t(out.width) << 32 | out.height;
+        key = k;
+    }
+    uint64_t v = fit.load();
+    return {uint32_t(v >> 32), uint32_t(v)};
 }
 
 bool Widescreen() {
