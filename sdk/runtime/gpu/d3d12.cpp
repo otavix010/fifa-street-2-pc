@@ -453,6 +453,14 @@ LRESULT CALLBACK BoxToGameMonitor(int code, WPARAM wp, LPARAM lp) {
     return CallNextHookEx(nullptr, code, wp, lp);
 }
 
+void Tell(const wchar_t* text) {
+    if (HWND w = static_cast<HWND>(app::Window())) ShowWindowAsync(w, SW_MINIMIZE);
+    g_box_hook = SetWindowsHookExW(WH_CBT, BoxToGameMonitor, nullptr, GetCurrentThreadId());
+    MessageBoxW(nullptr, text, app::kGame.short_title, MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+    if (g_box_hook) UnhookWindowsHookEx(g_box_hook);
+    g_box_hook = nullptr;
+}
+
 void TellGpuLost() {
     const wchar_t* text;
     switch (PRIMARYLANGID(GetUserDefaultUILanguage())) {
@@ -475,11 +483,34 @@ void TellGpuLost() {
                L"the graphics driver also helps.";
         break;
     }
-    if (HWND w = static_cast<HWND>(app::Window())) ShowWindowAsync(w, SW_MINIMIZE);
-    g_box_hook = SetWindowsHookExW(WH_CBT, BoxToGameMonitor, nullptr, GetCurrentThreadId());
-    MessageBoxW(nullptr, text, app::kGame.short_title, MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
-    if (g_box_hook) UnhookWindowsHookEx(g_box_hook);
-    g_box_hook = nullptr;
+    Tell(text);
+}
+
+// no Direct3D 12 device, swap chain or root signature: the game went on without a renderer and crashed on a null pointer
+// a few ms later, which told the player nothing (report 1676)
+void TellNoRenderer() {
+    const wchar_t* text;
+    switch (PRIMARYLANGID(GetUserDefaultUILanguage())) {
+    case LANG_PORTUGUESE:
+        text = L"N\u00e3o foi poss\u00edvel iniciar o Direct3D 12, ent\u00e3o o jogo precisa fechar.\n\n"
+               L"No Windows: atualize o driver da placa de v\u00eddeo e confira se ela aceita o Direct3D 12.\n"
+               L"No Linux e no SteamOS: feche o jogo por completo e abra de novo; se continuar, atualize o Proton.\n\n"
+               L"O motivo est\u00e1 no arquivo de log, na pasta logs.";
+        break;
+    case LANG_SPANISH:
+        text = L"No se pudo iniciar Direct3D 12, as\u00ed que el juego tiene que cerrarse.\n\n"
+               L"En Windows: actualiza el controlador de la tarjeta gr\u00e1fica y comprueba que admite Direct3D 12.\n"
+               L"En Linux y SteamOS: cierra el juego por completo y \u00e1brelo otra vez; si sigue igual, actualiza "
+               L"Proton.\n\nEl motivo est\u00e1 en el archivo de registro, en la carpeta logs.";
+        break;
+    default:
+        text = L"Direct3D 12 could not be started, so the game has to close.\n\n"
+               L"On Windows: update the graphics driver and check that the card supports Direct3D 12.\n"
+               L"On Linux and SteamOS: close the game completely and open it again; if it goes on, update Proton.\n\n"
+               L"The reason is in the log file, in the logs folder.";
+        break;
+    }
+    Tell(text);
 }
 
 // a Present that found the device gone: the reason and what DRED kept go to the log, the player is told, then the
@@ -919,11 +950,16 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
     guest_w_ = width;
     guest_h_ = height;
     HWND hwnd = static_cast<HWND>(app::Window());
-    if (!CreateDevice()) return false;
-    if (!CreateSwapChain(hwnd)) return false;
+    auto failed = [] {
+        logx::Flush();
+        TellNoRenderer();
+        return false;
+    };
+    if (!CreateDevice()) return failed();
+    if (!CreateSwapChain(hwnd)) return failed();
     CreateHeaps();
     CreateBackBufferViews();
-    if (!CreateRootSignature()) return false;
+    if (!CreateRootSignature()) return failed();
     CreateFrames();
     CreateGammaLut();
     ImGui_ImplDX12_Init(dev_.Get(), kFrames, DXGI_FORMAT_B8G8R8A8_UNORM, ui_heap_.Get(),
@@ -940,17 +976,30 @@ bool D3D12Backend::CreateDevice() {
         if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dbg)))) dbg->EnableDebugLayer();
     }
     EnableDred();
-    if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory_)))) return false;
+    if (HRESULT hr = CreateDXGIFactory2(0, IID_PPV_ARGS(&factory_)); FAILED(hr)) {
+        LOGE("d3d12: no DXGI factory: %08lX", (unsigned long)hr);
+        return false;
+    }
     // dedicated GPU first on hybrid laptops
     ComPtr<IDXGIFactory6> f6;
     ComPtr<IDXGIAdapter1> adapter;
     if (SUCCEEDED(factory_.As(&f6))) {
         f6->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter));
     }
-    if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev_))) &&
-        FAILED(D3D12CreateDevice((adapter = nullptr).Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev_)))) {
-        LOGE("d3d12: no device");
-        return false;
+    // development: FS2_TEST_NO_DEVICE=1 finds none, to see what the player is told
+    static const bool none = std::getenv("FS2_TEST_NO_DEVICE") != nullptr;
+    auto make = [&](IDXGIAdapter1* a) {
+        return none ? E_FAIL : D3D12CreateDevice(a, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev_));
+    };
+    if (HRESULT first = make(adapter.Get()); FAILED(first)) {
+        DXGI_ADAPTER_DESC1 fd{};
+        if (adapter) adapter->GetDesc1(&fd);
+        adapter = nullptr;
+        if (HRESULT hr = make(nullptr); FAILED(hr)) {
+            LOGE("d3d12: no device: %08lX on %ls, %08lX on the default adapter", (unsigned long)first,
+                 fd.Description[0] ? fd.Description : L"(no adapter)", (unsigned long)hr);
+            return false;
+        }
     }
     DXGI_ADAPTER_DESC1 ad{};
     if (adapter) adapter->GetDesc1(&ad);
@@ -980,8 +1029,8 @@ bool D3D12Backend::CreateSwapChain(HWND hwnd) {
     sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     sd.Flags = tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
     ComPtr<IDXGISwapChain1> sc1;
-    if (FAILED(factory_->CreateSwapChainForHwnd(queue_.Get(), hwnd, &sd, nullptr, nullptr, &sc1))) {
-        LOGE("d3d12: no swap chain");
+    if (HRESULT hr = factory_->CreateSwapChainForHwnd(queue_.Get(), hwnd, &sd, nullptr, nullptr, &sc1); FAILED(hr)) {
+        LOGE("d3d12: no swap chain: %08lX", (unsigned long)hr);
         return false;
     }
     factory_->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
