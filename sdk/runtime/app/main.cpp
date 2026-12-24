@@ -386,7 +386,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     app::GameFiles game;
     if (!app::FindGame(game)) return 1;
     app::MakeWindowIcons(game.xbe);
-    if (!app::PrepareGameCode(game)) return 1;
+    app::GameCode code = app::PrepareGameCode(game);
+    if (code != app::GameCode::Loaded) return code == app::GameCode::Left ? 0 : 1;  // leaving is no error (report 1683)
 
     bool splash = app::OpenSplash(), handover = app::StartHandover();
 

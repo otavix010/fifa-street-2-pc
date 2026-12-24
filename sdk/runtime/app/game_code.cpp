@@ -581,8 +581,10 @@ void DeleteCompiler() {
     else LOGR("Game code: compiler folder deleted");
 }
 
-void CloseWindowWith(HWND hwnd, bool start) {
+// how: what the player used, for the log; null when the build failed or was stopped
+void CloseWindowWith(HWND hwnd, bool start, const char* how) {
     g_start = start;
+    if (how) LOGR("Game code: ready, the player chose %s (%s)", start ? "Start" : "Exit", how);
     if (g_progress.stage == Stage::Ready && g_delete_compiler) DeleteCompiler();
     DeleteObject(reinterpret_cast<HFONT>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)));
     DestroyWindow(hwnd);
@@ -595,8 +597,8 @@ void OnClick(HWND hwnd, LPARAM lp) {
     GetClientRect(hwnd, &client);
     Layout l = Arrange(client, Unit(hwnd));
     POINT at{short(LOWORD(lp)), short(HIWORD(lp))};
-    if (PtInRect(&l.start, at)) CloseWindowWith(hwnd, true);
-    else if (PtInRect(&l.exit, at)) CloseWindowWith(hwnd, false);
+    if (PtInRect(&l.start, at)) CloseWindowWith(hwnd, true, "mouse");
+    else if (PtInRect(&l.exit, at)) CloseWindowWith(hwnd, false, "mouse");
     else if (PtInRect(&l.delete_toggle, at)) g_delete_compiler = !g_delete_compiler;
 }
 
@@ -609,8 +611,8 @@ void PollController(HWND hwnd) {
     held = now;
     if (g_progress.stage != Stage::Ready || GetForegroundWindow() != hwnd) return;
     if (pressed & XINPUT_GAMEPAD_X) g_delete_compiler = !g_delete_compiler;
-    if (pressed & XINPUT_GAMEPAD_A) CloseWindowWith(hwnd, true);
-    else if (pressed & XINPUT_GAMEPAD_B) CloseWindowWith(hwnd, false);
+    if (pressed & XINPUT_GAMEPAD_A) CloseWindowWith(hwnd, true, "controller A");
+    else if (pressed & XINPUT_GAMEPAD_B) CloseWindowWith(hwnd, false, "controller B");
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -630,12 +632,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_KEYDOWN:
             if (ready && wp == VK_SPACE) g_delete_compiler = !g_delete_compiler;
-            if (ready && (wp == VK_RETURN || wp == VK_ESCAPE)) CloseWindowWith(hwnd, wp == VK_RETURN);
+            if (ready && (wp == VK_RETURN || wp == VK_ESCAPE))
+                CloseWindowWith(hwnd, wp == VK_RETURN, wp == VK_RETURN ? "Enter" : "Escape");
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         case WM_CLOSE: {
             if (ready) {
-                CloseWindowWith(hwnd, false);
+                CloseWindowWith(hwnd, false, "window closed");
                 return 0;
             }
             const wchar_t* question = L"Stop preparing the game? What is done so far is kept, and the next start carries on.";
@@ -644,7 +647,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case kBuildDone:
             if (!wp) {
-                CloseWindowWith(hwnd, false);  // failed or stopped; ready stays up for the player's pick
+                CloseWindowWith(hwnd, false, nullptr);  // failed or stopped; ready stays up for the player's pick
                 return 0;
             }
             g_compiler_bytes = CompilerBytes();
@@ -711,11 +714,11 @@ void ShowFailure() {
     MessageBoxW(nullptr, text.c_str(), kGame.title, MB_ICONERROR);
 }
 
-// the build on its own thread, the window on this one; false when it failed, the player stopped it, or chose Exit
-bool BuildWithWindow(std::vector<Target>& targets) {
+// the build on its own thread, the window on this one; Left when the player stopped it or chose Exit
+GameCode BuildWithWindow(std::vector<Target>& targets) {
     if (std::wstring blocker = Blocker(targets); !blocker.empty()) {
         MessageBoxW(nullptr, blocker.c_str(), kGame.title, MB_ICONERROR);
-        return false;
+        return GameCode::Failed;
     }
     SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);  // no sleep while it works
     input::Init();
@@ -733,13 +736,18 @@ bool BuildWithWindow(std::vector<Target>& targets) {
     }
     worker.join();
     SetThreadExecutionState(ES_CONTINUOUS);
-    if (!ok && !g_progress.cancel) ShowFailure();
-    return ok && g_start;
+    if (ok) return g_start ? GameCode::Loaded : GameCode::Left;
+    if (g_progress.cancel) {
+        LOGR("Game code: the player stopped the preparation");
+        return GameCode::Left;
+    }
+    ShowFailure();
+    return GameCode::Failed;
 }
 
 }  // namespace
 
-bool PrepareGameCode(const GameFiles& game) {
+GameCode PrepareGameCode(const GameFiles& game) {
     // one build at a time: a second copy of the game started meanwhile waits for it, then finds the DLL current
     std::wstring mutex_name = std::wstring(kGame.name) + L"-GameCode";
     HANDLE lock = CreateMutexW(nullptr, FALSE, mutex_name.c_str());
@@ -747,15 +755,15 @@ bool PrepareGameCode(const GameFiles& game) {
     std::vector<Image> images = Images();
     std::vector<Target> stale = StaleTargets(game, images);
     for (const Target& target : stale) LOGR("Game code: building %ls.dll", target.image->exe.c_str());
-    bool built = stale.empty() || BuildWithWindow(stale);
+    GameCode built = stale.empty() ? GameCode::Loaded : BuildWithWindow(stale);
     ReleaseMutex(lock);
     CloseHandle(lock);
-    if (!built) return false;
+    if (built != GameCode::Loaded) return built;
     for (const Image& image : images)
-        if (image.xbe == IMAGE_XBE && dispatch::Load(CodeDll(image))) return true;
+        if (image.xbe == IMAGE_XBE && dispatch::Load(CodeDll(image))) return GameCode::Loaded;
     MessageBoxW(nullptr, L"The game's code could not be loaded, see the log in the logs folder.", kGame.title,
                 MB_ICONERROR);
-    return false;
+    return GameCode::Failed;
 }
 
 }  // namespace app
