@@ -53,6 +53,7 @@ constexpr uint64_t kUploadSize = 64ull << 20;
 constexpr uint64_t kUploadReserve = 8ull << 20;
 constexpr uint32_t kSrvCount = 3 * 32768;
 constexpr uint32_t kSamplerCount = 2048;
+constexpr uint32_t kTableViews = 4;  // texture views in the root signature's table
 constexpr uint32_t kRtvCount = 1024;
 constexpr uint32_t kDsvCount = 256;
 constexpr DXGI_FORMAT kBgra = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -617,6 +618,7 @@ private:
     Alloc Upload(uint64_t size, uint64_t align = 256);
     Frame& CurrentFrame() { return frames_[frame_ % kFrames]; }
     uint32_t AllocSrvSlots(uint32_t n);
+    uint32_t AllocViewTable(uint32_t used);
     D3D12_CPU_DESCRIPTOR_HANDLE Cpu(ID3D12DescriptorHeap* h, uint32_t i, uint32_t inc) {
         auto c = h->GetCPUDescriptorHandleForHeapStart();
         c.ptr += size_t(i) * inc;
@@ -984,7 +986,10 @@ bool D3D12Backend::CreateDevice() {
     ComPtr<IDXGIFactory6> f6;
     ComPtr<IDXGIAdapter1> adapter;
     if (SUCCEEDED(factory_.As(&f6))) {
-        f6->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter));
+        // development: FS2_TEST_ADAPTER=<n> takes the n-th by performance (1: a hybrid laptop's integrated one)
+        static const char* nth = std::getenv("FS2_TEST_ADAPTER");
+        f6->EnumAdapterByGpuPreference(nth ? UINT(std::atoi(nth)) : 0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                                       IID_PPV_ARGS(&adapter));
     }
     // development: FS2_TEST_NO_DEVICE=1 finds none, to see what the player is told
     static const bool none = std::getenv("FS2_TEST_NO_DEVICE") != nullptr;
@@ -1003,7 +1008,10 @@ bool D3D12Backend::CreateDevice() {
     }
     DXGI_ADAPTER_DESC1 ad{};
     if (adapter) adapter->GetDesc1(&ad);
+    D3D12_FEATURE_DATA_D3D12_OPTIONS opt{};
+    dev_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &opt, sizeof(opt));
     LOGR("D3D12 adapter: %ls", adapter ? ad.Description : L"default");
+    LOGR("D3D12 tiers: resource binding %d, resource heap %d", int(opt.ResourceBindingTier), int(opt.ResourceHeapTier));
     D3D12_COMMAND_QUEUE_DESC qd{};
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     dev_->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue_));
@@ -1068,7 +1076,7 @@ void D3D12Backend::CreateHeaps() {
 bool D3D12Backend::CreateRootSignature() {
     D3D12_DESCRIPTOR_RANGE ranges[2] = {};
     ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    ranges[0].NumDescriptors = 4;
+    ranges[0].NumDescriptors = kTableViews;
     ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
     ranges[1].NumDescriptors = 4;
     D3D12_ROOT_PARAMETER params[5] = {};
@@ -1209,6 +1217,21 @@ uint32_t D3D12Backend::AllocSrvSlots(uint32_t n) {
     uint32_t i = uint32_t(frame_ % kFrames) * per + f.srv;
     f.srv += n;
     return i;
+}
+
+// slots for a whole table of the root signature; the caller fills the first `used` views and the rest are null.
+// Resource binding tier 1 (Intel Haswell, HD 4600) needs every view of a bound table filled, read or not: what the
+// slot held before is undefined, and the GPU may hang on it (report 1673)
+uint32_t D3D12Backend::AllocViewTable(uint32_t used) {
+    uint32_t slot = AllocSrvSlots(kTableViews);
+    D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+    sv.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    sv.Texture2D.MipLevels = 1;
+    for (uint32_t i = used; i < kTableViews; i++)
+        dev_->CreateShaderResourceView(nullptr, &sv, Cpu(srv_heap_.Get(), slot + i, srv_inc_));
+    return slot;
 }
 
 void D3D12Backend::Transition(ID3D12Resource* r, D3D12_RESOURCE_STATES& cur, D3D12_RESOURCE_STATES want) {
@@ -1432,7 +1455,7 @@ void D3D12Backend::DrawDepthCopy(Target& src, Target& dst, ID3D12PipelineState* 
     D3D12_CPU_DESCRIPTOR_HANDLE dh = Cpu(dsv_heap_.Get(), dst.view, dsv_inc_);
     cl_->OMSetRenderTargets(0, nullptr, FALSE, &dh);
     SetFullViewport(dst.w, dst.h);
-    uint32_t slot = AllocSrvSlots(1);
+    uint32_t slot = AllocViewTable(1);
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
     sv.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
     sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -1576,7 +1599,7 @@ void D3D12Backend::DrawFullScreen(ID3D12PipelineState* pso, D3D12_GPU_VIRTUAL_AD
 }
 
 void D3D12Backend::Blit(ID3D12Resource* src, DXGI_FORMAT fmt, const float uvrect[4], const BlitOptions& o) {
-    uint32_t slot = AllocSrvSlots(2);
+    uint32_t slot = AllocViewTable(2);
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
     sv.Format = fmt;
     sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
